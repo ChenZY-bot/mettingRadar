@@ -61,6 +61,17 @@ sealed class Detector(string[] keys,long cooldown){
             tone.Play(i,.55);tone.Cancel();tone.Read(b,0,b.Length);
             if(b.Any(v=>v!=0))throw new Exception("tone cancel");
         }
+        var voice=new VoiceGate();
+        var output=new Chime(voice.Buffer);
+        byte[] sample=[10,0,20,0],received=new byte[4];
+        voice.Accept(sample,4);output.Read(received,0,4);
+        if(received.Any(v=>v!=0))throw new Exception("idle leak");
+        voice.Enabled=true;
+        voice.Accept(sample,4);output.Read(received,0,4);
+        if(!received.SequenceEqual(sample))throw new Exception("relay");
+        voice.Accept(sample,4);voice.Enabled=false;voice.Accept(sample,4);
+        output.Read(received,0,4);
+        if(received.Any(v=>v!=0))throw new Exception("mute leak");
         for(int round=0;withAudio && round<2;round++){
             using var engine=new Engine();
             using var wav=new AudioFileReader("demo.wav");
@@ -68,7 +79,7 @@ sealed class Detector(string[] keys,long cooldown){
             while(wav.Read(data,0,data.Length)>0)found|=engine.Feed(data).Item1.Contains("张伟");
             if(!found)throw new Exception("model reuse");
         }
-        File.WriteAllText("regression.txt",$"11 detector checks, 3 chime durations and cancellations passed; audio checks={withAudio}");
+        File.WriteAllText("regression.txt",$"11 detector checks, 3 relay checks, 3 chime durations and cancellations passed; audio checks={withAudio}");
         return 0;
     }
 }

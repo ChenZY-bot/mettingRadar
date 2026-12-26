@@ -8,14 +8,16 @@ using SherpaOnnx;
 class Engine : IDisposable {
     static OnlineRecognizer cached; readonly OnlineRecognizer rec;
     readonly OnlineStream stream;
-    public Engine(){
+    readonly bool reusable;
+    public Engine(int limit=60){
+        reusable=limit==60;
         var cfg=new OnlineRecognizerConfig();
         cfg.ModelConfig.Zipformer2Ctc.Model=Directory.GetFiles("model","*.onnx").First();
         cfg.ModelConfig.Tokens="model/tokens.txt";
         cfg.ModelConfig.NumThreads=2;
-        cfg.EnableEndpoint=1; cfg.Rule3MinUtteranceLength=60;
+        cfg.EnableEndpoint=1; cfg.Rule3MinUtteranceLength=limit;
         var watch=System.Diagnostics.Stopwatch.StartNew();
-        rec=Interlocked.Exchange(ref cached,null)??new OnlineRecognizer(cfg);
+        rec=(reusable?Interlocked.Exchange(ref cached,null):null)??new OnlineRecognizer(cfg);
         stream=rec.CreateStream();
         Log.Write($"engine ready ms={watch.ElapsedMilliseconds}");
     }
@@ -27,7 +29,7 @@ class Engine : IDisposable {
         if(end) rec.Reset(stream);
         return (line,end);
     }
-    public void Dispose(){stream.Dispose();if(Interlocked.CompareExchange(ref cached,rec,null)!=null)rec.Dispose();}
+    public void Dispose(){stream.Dispose();if(!reusable||Interlocked.CompareExchange(ref cached,rec,null)!=null)rec.Dispose();}
 }
 partial class Radar:Window {
     readonly ComboBox mode=new(){ItemsSource=new[]{"系统输出 · WASAPI 回环","虚拟声卡 · 静默会议","麦克风 · 语音测试"},SelectedIndex=0};
@@ -39,6 +41,10 @@ partial class Radar:Window {
     readonly ProgressBar meter=new(){Height=9,Maximum=1};
     readonly System.Windows.Threading.DispatcherTimer timer=new(){Interval=TimeSpan.FromMilliseconds(200)};
     Session current;
+    readonly Button missed=new(){Content="标记漏报",IsEnabled=false};
+    long maxGap,lastHit;
+    float intervalPeak;
+    int intervalPackets,markers;
     long began,lastPacket,lastSignal,lastReport;
     int packets;
     float peak,windowPeak;
@@ -46,12 +52,12 @@ partial class Radar:Window {
     static long Now=>Environment.TickCount64;
     static bool Cable(Device d)=>d.Name.Contains("Cable",StringComparison.OrdinalIgnoreCase);
     public Radar(){
-        Title="会议雷达   /   0.1.3";Width=545;Height=815;FontSize=15;
+        Title="会议雷达   /   0.1.4";Width=545;Height=815;FontSize=15;
         Background=Brushes.AliceBlue;
         var p=new StackPanel{Margin=new Thickness(22)};
         Content=new ScrollViewer{Content=p,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
         var actions=new WrapPanel();
-        foreach(var b in new[]{start,test,mute,refresh,logs}){
+        foreach(var b in new[]{start,test,mute,missed,refresh,logs}){
             b.Padding=new Thickness(9,8,9,8);b.Margin=new Thickness(0,0,6,4);actions.Children.Add(b);
         }
         foreach(var x in new FrameworkElement[]{
@@ -66,6 +72,12 @@ partial class Radar:Window {
         mode.SelectionChanged+=(_,_)=>RefreshDevices(false);
         refresh.Click+=(_,_)=>RefreshDevices(true);
         start.Click+=(_,_)=>{if(current!=null)Stop("已停止");else Begin(false);};
+        missed.Click+=(_,_)=>{
+            if(current==null||checking)return;
+            long now=Now;
+            Log.Write($"MISS_MARK id={++markers} elapsed_ms={now-began} packet={packets} signal_age_ms={(lastSignal==0?-1:now-lastSignal)} hit_age_ms={(lastHit==0?-1:now-lastHit)} relay={current.Relay} detail={detail.IsChecked}");
+            state.Text=Log.Failed?"日志写入失败":$"已标记漏报 #{markers} · {DateTime.Now:HH:mm:ss} · 监听继续";
+        };
         test.Click+=(_,_)=>Begin(true);
         mute.Click+=(_,_)=>{current?.Silence();mute.IsEnabled=false;state.Text="已重新静默";Log.Write(state.Text);};
         logs.Click+=(_,_)=>{
@@ -74,7 +86,7 @@ partial class Radar:Window {
         };
         Closed+=(_,_)=>Stop("关闭程序");
         timer.Tick+=(_,_)=>Tick();
-        Log.Write("Radar 0.1.3 "+Environment.OSVersion);
+        Log.Write("Radar 0.1.4 "+Environment.OSVersion);
         RefreshDevices(false);
         Loaded+=async(_,_)=>{
             start.IsEnabled=test.IsEnabled=false;
@@ -117,6 +129,7 @@ partial class Radar:Window {
         bool auto=mode.SelectedIndex==1&&relay.IsChecked==true,verbose=detail.IsChecked==true;
         keys=keys.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         counts.Clear();
+        intervalPeak=0;intervalPackets=markers=0;maxGap=lastHit=0;
         var detector=new Detector(keys,new[]{0,5000,10000,30000}[delay.SelectedIndex]);
         Log.Write($"cooldown={delay.Text} level={level.Text} volume={gain.Value:F0}");
         string prev="";
@@ -125,9 +138,14 @@ partial class Radar:Window {
         s.Error+=msg=>Dispatcher.InvokeAsync(()=>{if(current==s)Stop(msg);});
         s.Frame+=(value,text,end)=>Dispatcher.InvokeAsync(()=>{
             if(current!=s)return;
-            packets++;lastPacket=Now;peak=Math.Max(peak,value);windowPeak=Math.Max(windowPeak,value);
+            long stamp=Now;
+            if(packets==0)Log.Write($"FIRST_FRAME elapsed_ms={stamp-began}");
+            else maxGap=Math.Max(maxGap,stamp-lastPacket);
+            intervalPeak=Math.Max(intervalPeak,value);intervalPackets++;
+            packets++;lastPacket=stamp;peak=Math.Max(peak,value);windowPeak=Math.Max(windowPeak,value);
             if(value>.003)lastSignal=Now;
             if(text.Length>0&&text!=prev){
+                if(!recognized)Log.Write($"FIRST_TEXT elapsed_ms={stamp-began}");
                 recognized=true;line.Text=text;
                 if(verbose)Log.Write("ASR "+text);
             }
@@ -136,6 +154,7 @@ partial class Radar:Window {
             if(diag)return;
             var hits=detector.Update(text,end,Now);
             if(hits.Count==0)return;
+            lastHit=Now;
             foreach(var h in hits){
                 counts[h.key]=counts.GetValueOrDefault(h.key)+1;
                 Log.Write($"MATCH {(verbose?h.key:"#"+Array.IndexOf(keys,h.key))} count={counts[h.key]} {(h.alert?"alert":"cooldown")}");
@@ -151,7 +170,7 @@ partial class Radar:Window {
         });
         try{
             s.Start(from,mode.SelectedIndex==0,diag?null:to);
-            began=lastReport=Now;
+            began=lastReport=Now;missed.IsEnabled=!diag;Log.Write("CAPTURE_READY");
             mode.IsEnabled=source.IsEnabled=sink.IsEnabled=words.IsEnabled=relay.IsEnabled=detail.IsEnabled=test.IsEnabled=refresh.IsEnabled=false;
             start.Content="停止";line.Text=health.Text="";
             state.Text=diag?"自检中，请播放语音或说话":"已开始监听"+(to.Muted?" · 提醒设备已静音":"");
@@ -167,13 +186,20 @@ partial class Radar:Window {
             Now-lastPacket>3000?"数据已中断或播放已暂停":
             Now-lastSignal>3000?"目前无明显信号":recognized?"已识别语音":"有信号，尚无转写";
         health.Text=$"{reason} · {packets} 包 · 峰值 {peak:P1}"+(Log.Failed?" · 日志写入失败":"");
-        if(Now-lastReport>=3000){Log.Write(health.Text);lastReport=Now;}
+        if(Now-lastReport>=3000)ReportWindow();
         if(checking){
             state.Text=$"自检中 · 剩余 {Math.Max(0,8-elapsed/1000)} 秒，请播放语音或说话";
             if(elapsed>=8000)Stop("自检结束 · "+(recognized?"成功识别语音":peak>.003?"收到声音，未识别到语音":reason));
         }
     }
+    void ReportWindow(){
+        long now=Now;
+        Log.Write($"WINDOW elapsed_ms={now-began} duration_ms={now-lastReport} packets={intervalPackets} peak={intervalPeak:F5} ui_max_gap_ms={maxGap} last_frame_age_ms={now-(lastPacket==0?began:lastPacket)} relay={current?.Relay}");
+        intervalPackets=0;intervalPeak=0;maxGap=0;lastReport=now;
+    }
     void Stop(string message){
+        if(timer.IsEnabled)ReportWindow();
+        missed.IsEnabled=false;
         Dismiss("停止监听");Flash(false);level.IsEnabled=delay.IsEnabled=true;timer.Stop();var old=current;current=null;old?.Dispose();
         Log.Write($"{message} packets={packets} peak={peak:F4} recognized={recognized}");
         state.Text=message;meter.Value=0;start.Content="开始监听";mute.IsEnabled=false;
@@ -184,6 +210,7 @@ partial class Radar:Window {
     [STAThread] static int Main(string[] args){
         var root=new DirectoryInfo(AppContext.BaseDirectory); while(root!=null&&!Directory.Exists(Path.Combine(root.FullName,"model")))root=root.Parent; if(root==null){MessageBox.Show("缺少 model 目录");return 2;} Directory.SetCurrentDirectory(root.FullName);
         if(args.Length==0)return new Application().Run(new Radar());
+        if(args[0]=="--benchmark")return Verify.Benchmark();
         if(args[0]=="--regression")return Detector.Test(args.Contains("--audio"));
         if(args[0]=="--verify-cable")return Verify.Run();
         var inputs=Device.List(NAudio.CoreAudioApi.DataFlow.Capture);

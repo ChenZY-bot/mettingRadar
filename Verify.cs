@@ -3,6 +3,43 @@ using NAudio.CoreAudioApi;
 using System.IO;
 
 static class Verify {
+    // Align repeated utterances at different offsets from the forced split.
+    public static int Benchmark(){
+        using var wav=new AudioFileReader("demo.wav");
+        if(wav.WaveFormat.SampleRate!=16000||wav.WaveFormat.Channels!=1)return 2;
+        var clip=new float[(int)wav.Length/4];
+        if(wav.Read(clip,0,clip.Length)!=clip.Length)return 2;
+        int start=Array.FindIndex(clip,x=>Math.Abs(x)>.004);
+        int stop=Array.FindLastIndex(clip,x=>Math.Abs(x)>.004);
+        if(start<0)return 2;
+        clip=clip[Math.Max(0,start-320)..Math.Min(stop+640,clip.Length)];
+        using var report=new StreamWriter("benchmark.txt");
+        foreach(int offset in new[]{0,400,800,1200}){
+        foreach(int limit in new[]{20,60}){
+            using var engine=new Engine(limit);
+            var detector=new Detector(["张伟","李明"],0);
+            if(offset>0)engine.Feed(new float[offset*16]);
+            int hits=0,other=0,cuts=0;
+            const int repetitions=24;
+            for(int i=0;i<repetitions;i++){
+                for(int k=0;k<clip.Length;k+=1280){
+                    var (t,end)=engine.Feed(clip[k..Math.Min(k+1280,clip.Length)]);
+                    if(end)cuts++;
+                    foreach(var h in detector.Update(t,end,(long)(i*clip.Length+k)/16)){
+                        if(h.key=="张伟")hits++;else other++;
+                    }
+                }
+            }
+            var final=engine.Feed(new float[16000]);
+            foreach(var h in detector.Update(final.Item1,true,(long)repetitions*clip.Length/16)){
+                if(h.key=="张伟")hits++;else other++;
+            }
+            report.WriteLine($"offset={offset}ms limit={limit}s clip={clip.Length/16}ms expected={repetitions} detections={hits} control={other} endpoints={cuts}");
+            report.Flush();
+        }
+        }
+        return 0;
+    }
     public static int Run(){
         try{
             const string cable="VB-Audio Cable A";

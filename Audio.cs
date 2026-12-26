@@ -39,11 +39,11 @@ sealed class Session:IDisposable {
     MMDevice source,sink;
     WasapiCapture capture;
     WasapiOut output;
-    BufferedWaveProvider audio;
+    readonly VoiceGate audio=new();
     Engine engine; Chime tone;
     readonly object gate=new();
     bool closed;
-    public volatile bool Relay;
+    public bool Relay {get=>audio.Enabled;set=>audio.Enabled=value;}
     public event Action<float,string,bool> Frame;
     public event Action<string> Error;
     public void Start(Device from,bool loop,Device to){
@@ -56,9 +56,9 @@ sealed class Session:IDisposable {
         if(to!=null){
             sink=devices.GetDevice(to.Id);
             output=new WasapiOut(sink,AudioClientShareMode.Shared,true,120);
-            audio=new BufferedWaveProvider(format){BufferDuration=TimeSpan.FromMilliseconds(600),DiscardOnBufferOverflow=true};
+
             output.PlaybackStopped+=(_,a)=>Fail("播放设备停止",a.Exception);
-            tone=new Chime(audio);output.Init(tone);
+            tone=new Chime(audio.Buffer);output.Init(tone);
             output.Play();
         }
         try{engine=new Engine();}catch(Exception ex){throw new Exception("识别模型加载失败",ex);}
@@ -66,7 +66,7 @@ sealed class Session:IDisposable {
             lock(gate){
                 if(closed||e.BytesRecorded==0)return;
                 try{
-                    if(Relay)audio.AddSamples(e.Buffer,0,e.BytesRecorded);
+                    audio.Accept(e.Buffer,e.BytesRecorded);
                     var samples=new float[e.BytesRecorded/2];float peak=0;
                     for(int i=0;i<samples.Length;i++)
                         peak=Math.Max(peak,Math.Abs(samples[i]=BitConverter.ToInt16(e.Buffer,i*2)/32768f));
@@ -85,10 +85,28 @@ sealed class Session:IDisposable {
     }
     public void Alert(int level,double volume)=>tone?.Play(level,volume);
     public void CancelAlert()=>tone?.Cancel();
-    public void Silence(){lock(gate){Relay=false;audio?.ClearBuffer();}}
+    public void Silence()=>Relay=false;
     public void Dispose(){
         lock(gate){closed=true;}
         foreach(var part in new IDisposable[]{capture,output,engine,source,sink,devices})
             try{part?.Dispose();}catch(Exception e){Log.Write(e.ToString());}
+    }
+}
+
+sealed class VoiceGate {
+    public readonly BufferedWaveProvider Buffer=new(new WaveFormat(16000,16,1)){
+        BufferDuration=TimeSpan.FromMilliseconds(600),DiscardOnBufferOverflow=true
+    };
+    readonly object sync=new();
+    bool enabled;
+    public bool Enabled{
+        get{lock(sync)return enabled;}
+        set{lock(sync){
+            enabled=value;
+            if(!enabled)Buffer.ClearBuffer();
+        }}
+    }
+    public void Accept(byte[] data,int count){
+        lock(sync){if(enabled)Buffer.AddSamples(data,0,count);}
     }
 }
