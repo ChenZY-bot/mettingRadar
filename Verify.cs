@@ -1,0 +1,31 @@
+using NAudio.Wave;
+using NAudio.CoreAudioApi;
+using System.IO;
+
+static class Verify {
+    public static int Run(){
+        try{
+            const string cable="VB-Audio Cable A";
+            var dst=Device.List(DataFlow.Render).Single(d=>d.Name.Contains(cable));
+            var src=Device.List(DataFlow.Capture).Single(d=>d.Name.Contains(cable));
+            using var en=new MMDeviceEnumerator();
+            using var device=en.GetDevice(dst.Id);
+            using var player=new WasapiOut(device,AudioClientShareMode.Shared,true,120);
+            using var demo=new WaveFileReader("demo.wav");
+            player.Init(demo);
+            using var loop=new Session();
+            using var input=new Session();
+            int[] packets=new int[2];float[] peaks=new float[2];bool[] hit=new bool[2];
+            void Watch(Session s,int i){
+                s.Error+=msg=>Log.Write(msg);
+                s.Frame+=(v,t,end)=>{packets[i]++;peaks[i]=Math.Max(peaks[i],v);hit[i]|=t.Contains("张伟");};
+            }
+            Watch(loop,0);Watch(input,1);
+            loop.Start(dst,true,null);input.Start(src,false,null);
+            Thread.Sleep(400);
+            player.Play();Thread.Sleep((int)demo.TotalTime.TotalMilliseconds+1300);
+            for(int i=0;i<2;i++)Log.Write($"verify {(i==0?"loop":"cable")} packets={packets[i]} peak={peaks[i]} hit={hit[i]}");
+            return hit.All(v=>v)?0:1;
+        }catch(Exception ex){Log.Write(ex.ToString());return 2;}
+    }
+}

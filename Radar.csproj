@@ -1,0 +1,4 @@
+<Project Sdk="Microsoft.NET.Sdk">
+<PropertyGroup><TargetFramework>net9.0-windows</TargetFramework><UseWPF>true</UseWPF><OutputType>WinExe</OutputType><RuntimeIdentifier>win-x64</RuntimeIdentifier><ImplicitUsings>enable</ImplicitUsings></PropertyGroup>
+<ItemGroup><PackageReference Include="NAudio" Version="2.2.1"/><PackageReference Include="org.k2fsa.sherpa.onnx" Version="1.12.20"/></ItemGroup>
+</Project>

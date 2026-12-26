@@ -1,0 +1,11 @@
+# Publish only the reviewed source files.
+*
+!/.gitignore
+!/Radar.cs
+!/Audio.cs
+!/Alerts.cs
+!/Reminder.cs
+!/Verify.cs
+!/Radar.csproj
+!/README.md
+!/Setup-Model.ps1
