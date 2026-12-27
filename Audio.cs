@@ -110,3 +110,59 @@ sealed class VoiceGate {
         lock(sync){if(enabled)Buffer.AddSamples(data,0,count);}
     }
 }
+
+sealed class CableMeter:IDisposable {
+    readonly MMDeviceEnumerator en=new();
+    MMDevice render,input;
+    public float Peak {get;private set;}
+    public string Warning {get;private set;}="";
+    public static Device Pair(Device from,IEnumerable<Device> choices){
+        if(from==null)return null;
+        var list=choices.Where(x=>x.Name.Contains("Cable",StringComparison.OrdinalIgnoreCase)).ToArray();
+        static string Label(string s)=>s[(s.LastIndexOf('(')+1)..].TrimEnd(')');
+        return list.FirstOrDefault(x=>Label(x.Name).Equals(Label(from.Name),StringComparison.OrdinalIgnoreCase))
+            ??(list.Length==1?list[0]:null);
+    }
+    public CableMeter(Device from,Device to){
+        try{render=en.GetDevice(to.Id);input=en.GetDevice(from.Id);Log.Write($"CABLE_PAIR out={to} in={from}");}
+        catch{Dispose();throw;}
+    }
+    public void Sample(){
+        Peak=Math.Max(Peak,render.AudioMeterInformation.MasterPeakValue);
+        static bool Off(MMDevice d)=>d.AudioEndpointVolume.Mute||d.AudioEndpointVolume.MasterVolumeLevelScalar<=0;
+        Warning=Off(render)?"虚拟扬声器静音或音量为零":Off(input)?"虚拟麦克风静音或音量为零":"";
+    }
+    public void Report(float received){
+        Log.Write($"CABLE_WINDOW render_peak={Peak:F5} input_peak={received:F5} warning={Warning}");
+        Peak=0;
+    }
+    public void Dispose(){render?.Dispose();input?.Dispose();en.Dispose();}
+
+    public static async Task<bool> Probe(Device from,Device to){
+        using var en=new MMDeviceEnumerator();
+        using var dev=en.GetDevice(from.Id);
+        using var mic=new WasapiCapture(dev){WaveFormat=new WaveFormat(16000,16,1)};
+        double best=0;
+        mic.DataAvailable+=(_,e)=>{
+            int n=e.BytesRecorded/2;
+            if(n<160)return;
+            double x=0,y=0;
+            for(int i=0;i<n;i++){
+                double a=2*Math.PI*830*i/16000;
+                double v=BitConverter.ToInt16(e.Buffer,2*i)/32768.0;
+                x+=v*Math.Cos(a);y+=v*Math.Sin(a);
+            }
+            double strength=2*Math.Sqrt(x*x+y*y)/n;
+            if(strength>best)Volatile.Write(ref best,strength);
+        };
+        mic.StartRecording();
+        await Task.Delay(350);
+        double baseline=Volatile.Read(ref best);
+        await Chime.Preview(to,1,.45);
+        await Task.Delay(200);
+        double result=Volatile.Read(ref best);
+        bool ok=result>Math.Max(.002,baseline*3);
+        Log.Write($"CABLE_PROBE out={to} in={from} baseline={baseline:F5} tone={result:F5} ok={ok}");
+        return ok;
+    }
+}

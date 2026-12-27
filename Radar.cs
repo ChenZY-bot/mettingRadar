@@ -40,6 +40,19 @@ partial class Radar:Window {
     readonly Button start=new(){Content="开始监听"},test=new(){Content="自检 8 秒"},refresh=new(){Content="刷新设备"},mute=new(){Content="重新静默",IsEnabled=false},logs=new(){Content="打开日志"};
     readonly ProgressBar meter=new(){Height=9,Maximum=1};
     readonly System.Windows.Threading.DispatcherTimer timer=new(){Interval=TimeSpan.FromMilliseconds(200)};
+    readonly Button mixer=new(){Content="打开应用音量混合器",Padding=new Thickness(8)};
+    readonly Button probe=new(){Content="测试虚拟通道",Padding=new Thickness(8)};
+    readonly TextBlock routeInfo=new(){TextWrapping=TextWrapping.Wrap,Foreground=Brushes.DarkSlateBlue};
+    readonly StackPanel route=new();
+    Device[] renders=[];
+    Device paired;
+    CableMeter cable;
+    void RouteHint(){
+        paired=CableMeter.Pair(source.SelectedItem as Device,renders);
+        probe.IsEnabled=paired!=null&&current==null;
+        routeInfo.Text=paired==null?"未找到对应虚拟扬声器，请刷新设备":
+            $"① 在会议或播放器内把输出改为「{paired}」。也可在混合器中只修改该应用。\n② 系统默认输出和提醒仍选真实耳机。保持播放且不要静音。\n③ 通道测试会向虚拟线发送短音，请先断开其他使用该虚拟麦克风的应用。";
+    }
     Session current;
     readonly Button missed=new(){Content="标记漏报",IsEnabled=false};
     long maxGap,lastHit;
@@ -52,17 +65,35 @@ partial class Radar:Window {
     static long Now=>Environment.TickCount64;
     static bool Cable(Device d)=>d.Name.Contains("Cable",StringComparison.OrdinalIgnoreCase);
     public Radar(){
-        Title="会议雷达   /   0.1.4";Width=545;Height=815;FontSize=15;
+        Title="会议雷达   /   0.1.5";Width=545;Height=815;FontSize=15;
         Background=Brushes.AliceBlue;
         var p=new StackPanel{Margin=new Thickness(22)};
         Content=new ScrollViewer{Content=p,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
+        var links=new WrapPanel();
+        links.Children.Add(mixer);links.Children.Add(probe);
+        route.Children.Add(routeInfo);route.Children.Add(links);
+        source.SelectionChanged+=(_,_)=>RouteHint();
+        mixer.Click+=(_,_)=>{
+            try{System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("ms-settings:apps-volume"){UseShellExecute=true});}
+            catch(Exception ex){Log.Write(ex.ToString());state.Text="请打开 Windows 设置 → 系统 → 声音 → 音量混合器";}
+        };
+        probe.Click+=async(_,_)=>{
+            if(current!=null||paired==null||source.SelectedItem is not Device from)return;
+            if(MessageBox.Show(this,"请先暂停播放，并确认没有通话使用该虚拟麦克风。向 "+paired+" 发送测试音？","测试虚拟通道",MessageBoxButton.OKCancel)!=MessageBoxResult.OK)return;
+            mode.IsEnabled=source.IsEnabled=refresh.IsEnabled=probe.IsEnabled=start.IsEnabled=test.IsEnabled=false;
+            state.Text="正在测试虚拟声卡…";
+            try{
+                state.Text=await CableMeter.Probe(from,paired)?"通道通过。请将会议或播放器输出指定到上方虚拟扬声器，再播放并自检。":"未检测到测试音，请检查两端音量和配对后重试。";
+            }catch(Exception ex){Log.Write(ex.ToString());state.Text="通道测试失败 "+ex.Message;}
+            finally{mode.IsEnabled=source.IsEnabled=refresh.IsEnabled=probe.IsEnabled=start.IsEnabled=test.IsEnabled=true;}
+        };
         var actions=new WrapPanel();
         foreach(var b in new[]{start,test,mute,missed,refresh,logs}){
             b.Padding=new Thickness(9,8,9,8);b.Margin=new Thickness(0,0,6,4);actions.Children.Add(b);
         }
         foreach(var x in new FrameworkElement[]{
             new TextBlock{Text="会议雷达",FontSize=26,FontWeight=FontWeights.Bold},
-            mode,hint,new TextBlock{Text="监听来源"},source,
+            mode,hint,new TextBlock{Text="监听来源"},source,route,
             new TextBlock{Text="提示音与恢复播放设备"},sink,
             new TextBlock{Text="姓名或别称 · 逗号分隔"},words,Options(),relay,detail,actions,meter,state,health,line}){
             x.Margin=new Thickness(0,4,0,4);
@@ -86,7 +117,7 @@ partial class Radar:Window {
         };
         Closed+=(_,_)=>Stop("关闭程序");
         timer.Tick+=(_,_)=>Tick();
-        Log.Write("Radar 0.1.4 "+Environment.OSVersion);
+        Log.Write("Radar 0.1.5 "+Environment.OSVersion);
         RefreshDevices(false);
         Loaded+=async(_,_)=>{
             start.IsEnabled=test.IsEnabled=false;
@@ -104,6 +135,7 @@ partial class Radar:Window {
             var old=preserve?source.SelectedItem as Device:null;
             var dest=sink.SelectedItem as Device;
             var outs=Device.List(NAudio.CoreAudioApi.DataFlow.Render);
+            renders=outs;
             var ins=Device.List(NAudio.CoreAudioApi.DataFlow.Capture);
             var list=kind==0?outs:ins.Where(d=>Cable(d)==(kind==1)).ToArray();
             source.ItemsSource=list;
@@ -111,9 +143,10 @@ partial class Radar:Window {
             var targets=outs.Where(d=>!Cable(d)).ToArray();
             sink.ItemsSource=targets;
             sink.SelectedItem=targets.FirstOrDefault(d=>d.Id==dest?.Id)??targets.FirstOrDefault();
+            route.Visibility=kind==1?Visibility.Visible:Visibility.Collapsed;RouteHint();
             relay.IsEnabled=kind==1;
             relay.Visibility=kind==1?Visibility.Visible:Visibility.Collapsed;
-            hint.Text=new[]{"选择正在播放声音的设备。采集该设备的全部声音，不会静音或转发。","把会议扬声器设为同一条 Cable 的播放端，保持会议音量开启。","选择麦克风并说话。此模式不播放麦克风原声。"}[kind];
+            hint.Text=new[]{"选择正在播放声音的设备。采集该设备的全部声音，不会静音或转发。","选择虚拟麦克风不会自动更改会议的播放设备。","选择麦克风并说话。此模式不播放麦克风原声。"}[kind];
             state.Text=list.Length==0?"没有可用来源，请连接设备后刷新":"就绪 · 自检期间请播放语音或说话";
             health.Text=line.Text="";
         }catch(Exception e){Log.Write(e.ToString());state.Text="设备枚举失败 "+e.Message;}
@@ -169,6 +202,10 @@ partial class Radar:Window {
             }
         });
         try{
+            probe.IsEnabled=false;
+            if(mode.SelectedIndex==1&&paired!=null){
+                try{cable=new CableMeter(from,paired);}catch(Exception err){Log.Write(err.ToString());}
+            }
             s.Start(from,mode.SelectedIndex==0,diag?null:to);
             began=lastReport=Now;missed.IsEnabled=!diag;Log.Write("CAPTURE_READY");
             mode.IsEnabled=source.IsEnabled=sink.IsEnabled=words.IsEnabled=relay.IsEnabled=detail.IsEnabled=test.IsEnabled=refresh.IsEnabled=false;
@@ -185,6 +222,14 @@ partial class Radar:Window {
             lastSignal==0?"收到数据但电平过低，请检查静音和路由":
             Now-lastPacket>3000?"数据已中断或播放已暂停":
             Now-lastSignal>3000?"目前无明显信号":recognized?"已识别语音":"有信号，尚无转写";
+        if(cable!=null){
+            try{
+                cable.Sample();
+                if(cable.Warning!="")reason=cable.Warning;
+                else if(packets>0&&elapsed>1500&&(lastSignal==0||Now-lastSignal>3000))
+                    reason=cable.Peak>.003?"虚拟扬声器有信号，录音端过低，请检查配对与输入音量":$"虚拟扬声器暂无明显信号。若正在播放，请将该应用输出改为 {paired}";
+            }catch(Exception err){Log.Write(err.ToString());cable.Dispose();cable=null;}
+        }
         health.Text=$"{reason} · {packets} 包 · 峰值 {peak:P1}"+(Log.Failed?" · 日志写入失败":"");
         if(Now-lastReport>=3000)ReportWindow();
         if(checking){
@@ -195,10 +240,12 @@ partial class Radar:Window {
     void ReportWindow(){
         long now=Now;
         Log.Write($"WINDOW elapsed_ms={now-began} duration_ms={now-lastReport} packets={intervalPackets} peak={intervalPeak:F5} ui_max_gap_ms={maxGap} last_frame_age_ms={now-(lastPacket==0?began:lastPacket)} relay={current?.Relay}");
+        cable?.Report(intervalPeak);
         intervalPackets=0;intervalPeak=0;maxGap=0;lastReport=now;
     }
     void Stop(string message){
         if(timer.IsEnabled)ReportWindow();
+        cable?.Dispose();cable=null;probe.IsEnabled=paired!=null;
         missed.IsEnabled=false;
         Dismiss("停止监听");Flash(false);level.IsEnabled=delay.IsEnabled=true;timer.Stop();var old=current;current=null;old?.Dispose();
         Log.Write($"{message} packets={packets} peak={peak:F4} recognized={recognized}");
@@ -210,6 +257,11 @@ partial class Radar:Window {
     [STAThread] static int Main(string[] args){
         var root=new DirectoryInfo(AppContext.BaseDirectory); while(root!=null&&!Directory.Exists(Path.Combine(root.FullName,"model")))root=root.Parent; if(root==null){MessageBox.Show("缺少 model 目录");return 2;} Directory.SetCurrentDirectory(root.FullName);
         if(args.Length==0)return new Application().Run(new Radar());
+        if(args[0]=="--probe-cable"){
+            var input=Device.List(NAudio.CoreAudioApi.DataFlow.Capture).Single(d=>d.Name.Contains("VB-Audio Cable A"));
+            var pair=CableMeter.Pair(input,Device.List(NAudio.CoreAudioApi.DataFlow.Render));
+            return pair!=null&&CableMeter.Probe(input,pair).GetAwaiter().GetResult()?0:1;
+        }
         if(args[0]=="--benchmark")return Verify.Benchmark();
         if(args[0]=="--regression")return Detector.Test(args.Contains("--audio"));
         if(args[0]=="--verify-cable")return Verify.Run();
