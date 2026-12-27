@@ -12,7 +12,7 @@ class Engine : IDisposable {
     public Engine(int limit=60){
         reusable=limit==60;
         var cfg=new OnlineRecognizerConfig();
-        cfg.ModelConfig.Zipformer2Ctc.Model=Directory.GetFiles("model","*.onnx").First();
+        cfg.ModelConfig.Zipformer2Ctc.Model="model/model.int8.onnx";
         cfg.ModelConfig.Tokens="model/tokens.txt";
         cfg.ModelConfig.NumThreads=2;
         cfg.EnableEndpoint=1; cfg.Rule3MinUtteranceLength=limit;
@@ -255,7 +255,23 @@ partial class Radar:Window {
         if(!checking)line.Text="";
     }
     [STAThread] static int Main(string[] args){
+#if PORTABLE
+        try{
+            string home=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"MeetingRadar","0.1.5");
+            Directory.CreateDirectory(Path.Combine(home,"model"));
+            Directory.SetCurrentDirectory(home);
+            foreach(string name in new[]{"model.int8.onnx","tokens.txt"}){
+                string path=Path.Combine("model",name);
+                using var data=typeof(Radar).Assembly.GetManifestResourceStream(name)??throw new IOException(name);
+                if(File.Exists(path)&&new FileInfo(path).Length==data.Length)continue;
+                string temp=path+"."+Guid.NewGuid()+".tmp";
+                using(var file=File.Create(temp))data.CopyTo(file);
+                File.Move(temp,path,true);
+            }
+        }catch(Exception err){MessageBox.Show("模型准备失败 "+err.Message);return 2;}
+#else
         var root=new DirectoryInfo(AppContext.BaseDirectory); while(root!=null&&!Directory.Exists(Path.Combine(root.FullName,"model")))root=root.Parent; if(root==null){MessageBox.Show("缺少 model 目录");return 2;} Directory.SetCurrentDirectory(root.FullName);
+#endif
         if(args.Length==0)return new Application().Run(new Radar());
         if(args[0]=="--probe-cable"){
             var input=Device.List(NAudio.CoreAudioApi.DataFlow.Capture).Single(d=>d.Name.Contains("VB-Audio Cable A"));

@@ -1,4 +1,21 @@
 <Project Sdk="Microsoft.NET.Sdk">
 <PropertyGroup><TargetFramework>net9.0-windows</TargetFramework><UseWPF>true</UseWPF><OutputType>WinExe</OutputType><RuntimeIdentifier>win-x64</RuntimeIdentifier><ImplicitUsings>enable</ImplicitUsings></PropertyGroup>
 <ItemGroup><PackageReference Include="NAudio" Version="2.2.1"/><PackageReference Include="org.k2fsa.sherpa.onnx" Version="1.12.20"/></ItemGroup>
+<PropertyGroup>
+  <Version>0.1.5</Version>
+  <Product>Meeting Radar</Product>
+  <Authors>Meeting Radar</Authors>
+  <PathMap>$(MSBuildProjectDirectory)=/_/</PathMap>
+</PropertyGroup>
+<PropertyGroup Condition="'$(PublishSingleFile)'=='true'">
+  <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+  <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+  <DebugType>none</DebugType>
+  <DebugSymbols>false</DebugSymbols>
+  <DefineConstants>$(DefineConstants);PORTABLE</DefineConstants>
+</PropertyGroup>
+<ItemGroup Condition="'$(PublishSingleFile)'=='true'">
+  <EmbeddedResource Include="model/model.int8.onnx" LogicalName="model.int8.onnx" />
+  <EmbeddedResource Include="model/tokens.txt" LogicalName="tokens.txt" />
+</ItemGroup>
 </Project>

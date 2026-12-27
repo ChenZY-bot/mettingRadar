@@ -2,7 +2,25 @@
 
 Windows x64 本地中文关键词提醒工具，当前为 0.1.5 测试版。捕获用户选择的音频设备，流式识别中文，命中姓名或关键词时置顶提醒。无需会议平台账号或云端转写。Android 尚未实现。
 
+## Windows 单文件测试版
+
+[直接下载 MeetingRadar-v0.1.5-win-x64.exe](https://github.com/ChenZY-bot/mettingRadar/releases/download/v0.1.5/MeetingRadar-v0.1.5-win-x64.exe) · [发布说明](https://github.com/ChenZY-bot/mettingRadar/releases/tag/v0.1.5)
+
+Windows 10/11 x64。仅下载 EXE，双击运行。内含 .NET 桌面运行时和中文模型。首次启动会在 %LOCALAPPDATA%\MeetingRadar\0.1.5 下准备模型与日志，原生库由 .NET 自动解压。测试版未签名，Windows 可能提示未知发布者。请从本仓库下载并核对 SHA-256。
+
+~~~text
+77087B4747C52CBE04AAE5719B057985255711469221FD5F6A36E1EEEB784956
+~~~
+
+首次使用建议先用耳机或扬声器做 8 秒自检。静默模式另需安装 [VB-CABLE](https://vb-audio.com/Cable/)，只将会议应用的播放设备切换到虚拟扬声器。模拟会议的隔离、提醒和恢复已验证，真实会议客户端兼容性待测。请勿在重要会议中仅依赖本工具。
+
 ## 编译和启动
+
+准备模型后执行以下命令可生成单文件 dist/Radar.exe。
+
+~~~powershell
+dotnet publish -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o dist
+~~~
 
 需要 Windows 10/11 x64、.NET 9 SDK（含桌面工作负载）、Git、curl 和 tar。首次获取 NuGet 依赖和模型需要联网。在 PowerShell 中运行
 
